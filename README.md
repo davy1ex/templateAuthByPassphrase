@@ -1,80 +1,248 @@
 # exampleAuth
 
-A small example of a personal account with authentication by a known password.
-The password is stored in PostgreSQL as a bcrypt hash, and the session is issued via an HttpOnly cookie.
+A compact auth demo with admin user management, built to showcase email/password
+sign-in, session cookies, and a minimal admin panel.
 
 ## Table of contents
 
-- [Where the password is stored](#where-the-password-is-stored)
-- [Frontend](#frontend)
-- [Temporary session storage](#temporary-session-storage)
-- [Routing](#routing)
-  - [Frontend](#frontend-1)
-  - [Backend](#backend)
-- [Data flow](#data-flow)
-- [Security](#security)
-- [Possible extensions (production-ready)](#possible-extensions-production-ready)
-- [Requirements](#requirements)
-- [Config and docs](#config-and-docs)
-  - [Environment variables](#environment-variables)
-  - [Deployment scenarios](#deployment-scenarios)
-    - [Local (Node.js + Postgres)](#local-nodejs--postgres)
-    - [Docker Compose (single container for API + client)](#docker-compose-single-container-for-api--client)
-    - [CI/CD (fast demo run)](#cicd-fast-demo-run)
-- [Quick start (local)](#quick-start-local)
-- [Run](#run)
-- [Database (Prisma)](#database-prisma)
-  - [LoginAudit (login audit)](#loginaudit-login-audit)
-- [Extending the User model](#extending-the-user-model)
-  - [Quick view and edits via Prisma Studio](#quick-view-and-edits-via-prisma-studio)
-  - [View/edit via psql](#viewedit-via-psql)
-  - [Update the password the standard way](#update-the-password-the-standard-way)
-- [API](#api)
-- [Quick start (Docker / CI/CD)](#quick-start-docker--cicd)
-- [Public release](#public-release)
+- [Why it's created](#why-its-created)
+- [Quick start](#quick-start)
+  - [Prod](#prod)
+  - [Dev](#dev)
+- [Description](#description)
+  - [Docs](#docs)
+    - [Backend files](#backend-files)
+    - [Routes (public vs private)](#routes-public-vs-private)
+    - [Auth state (isAuth)](#auth-state-isauth)
+    - [API](#api)
+    - [Example: Posts CRUD (one User → many Posts)](#example-posts-crud-one-user--many-posts)
+    - [Dashboard](#dashboard)
+    - [Docker files](#docker-files)
+    - [Database](#database)
+      - [Tables and schema (Prisma)](#tables-and-schema-prisma)
+      - [Export / import (Postgres)](#export--import-postgres)
+    - [Data flow](#data-flow)
+    - [Requirements](#requirements)
 
-## Where the password is stored
+## Why it's created
 
-- The source password is set via the `AUTH_PASSWORD` environment variable.
-- On startup, the seeder (`prisma/seed.ts`) hashes the password (bcrypt) and saves it
-  in the `AuthSecret` table (see `prisma/schema.prisma`).
-- Only the password hash is stored in the DB; plaintext is never stored.
+- Provide a small, real-world auth template with roles and admin UI.
+- Show email/password login, CSRF-protected sessions, and API + client split.
+- Offer a quick Docker setup for demos and local development.
 
-## Frontend
+## Quick start
 
-- The UI is built with React (Vite + TypeScript).
-- In Docker mode, the server serves the built React bundle from `dist/`.
+### Prod
 
-## Temporary session storage
+1. Create env files:
+   ```bash
+   cp env.example .env
+   ```
+   Optional frontend overrides:
+   ```bash
+   cp frontend/env.example frontend/.env
+   ```
+2. Update `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.
+3. Start prod container:
+   ```bash
+   docker compose up --build
+   ```
 
-- Sessions are stored in Node.js process memory (in-memory Map).
-- Implementation: `server/services/sessionStore.ts`.
-- TTL is set via `SESSION_TTL_MINUTES`, default 60 minutes.
-- After a container/process restart, active sessions are cleared.
+- App: `http://localhost:5174`
+- Uses a single container: the frontend is built into a static bundle (`frontend/dist`)
+  during the image build, and the API serves it from one port.
 
-## Routing
+### Dev
 
-### Frontend
+1. Create env files:
+   ```bash
+   cp env.example .env
+   ```
+   Optional frontend overrides:
+   ```bash
+   cp frontend/env.example frontend/.env
+   ```
+2. Update `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.
+3. Start dev containers:
+   ```bash
+   docker compose -f docker-compose.dev.yml up --build
+   ```
 
-- React Router (`react-router-dom`) is used.
-- Public screen: `PublicPage` at `/` with a short description and a "Log in" button.
-- Login page: `/login` (shown when `authenticated = false`).
-- Private screen: `/dashboard` with `Dashboard`, protected via `RequireAuth`.
-- Auth status is fetched from `GET /api/me` at app startup.
+- Client: `http://localhost:5173`
+- API: `http://localhost:5174`
+- Two processes: Vite dev server + API (hot reload).
+- If `5432` is busy: `DB_PORT=5433 docker compose -f docker-compose.dev.yml up --build`
 
-### Backend
+## Description
 
-- `POST /api/login` — public endpoint, accepts a password, issues a session (cookie) and a CSRF token.
-- `GET /api/me` — public endpoint, returns `authenticated` and a CSRF token for the current cookie.
-- `POST /api/logout` — clears the session, requires the `x-csrf-token` header.
-- In Docker mode, the static client is served and there is a fallback to `index.html`
-  for all other routes (SPA behavior).
+The frontend is a Vite + React app with a public page, `/signin`, a protected
+dashboard, and an admin panel for user CRUD. The backend is an Express API using
+Prisma (Postgres) for users, roles, and audit logging. Sessions are stored in
+memory and protected with CSRF tokens.
 
-## Data flow
+### Docs
+
+- Environment: `env.example`
+- Database schema: `backend/prisma/schema.prisma`
+- Seed (first admin): `backend/prisma/seed.ts`
+- Auth routes: `backend/server/routes/auth.ts`
+- Admin routes: `backend/server/routes/adminUsers.ts`
+- Session storage: `backend/server/services/sessionStore.ts`
+- Admin UI: `frontend/src/pages/Admin.tsx`
+
+#### Backend files
+
+- `backend/docker/entrypoint.sh` — container startup: checks `DATABASE_URL`, runs Prisma
+  `db push`, `generate`, `seed`, then starts `backend/dist/server/index.js`.
+- `backend/server/middleware/csrf.ts` — validates CSRF token against the cookie session
+  (401 without session, 403 on invalid token).
+- `backend/server/middleware/rateLimit.ts` — login rate limits by IP and account
+  (429 on exceed, `Retry-After` header).
+- `backend/server/services/loginAudit.ts` — records login attempts in `LoginAudit`,
+  logging failures never block auth.
+- `backend/server/services/sessionStore.ts` — in‑memory Map of sessions, TTL, CSRF tokens,
+  `create/get/delete`.
+- `backend/server/services/users.ts` — user CRUD, email validation, password hashing, roles.
+- `backend/server/settings.ts` — env-driven config (cookie name, CSRF header,
+  TTL, rate limits).
+
+#### Routes (public vs private)
+
+- Public:
+  - `POST /api/login`, `GET /api/me`.
+- Private (auth):
+- `POST /api/logout` — requires CSRF.
+- Private (admin):
+- `/api/admin/*` — requires `ADMIN` role + CSRF for write actions.
+- Wiring: `backend/server/index.ts` mounts `authRouter` and `adminUsersRouter`.
+
+#### Auth state (isAuth)
+
+- Auth state is determined by the cookie session in `sessionStore`.
+- The frontend reads status via `GET /api/me` and keeps `authenticated`/`role` in `useAuth`.
+
+#### API
+
+- `GET /api/health` → `{ ok: true }`
+- `POST /api/login` — `{ email, password }`
+  → `{ authenticated, csrfToken, csrfHeaderName, role }`
+- `GET /api/me` → `{ authenticated, csrfToken?, csrfHeaderName?, role? }`
+- `POST /api/logout` — CSRF header → `{ ok: true }`
+- `GET /api/admin/users` → `{ users: [{ id, email, role, createdAt, updatedAt }] }`
+- `POST /api/admin/users` — `{ email, password, role? }` → `{ user }`
+- `PATCH /api/admin/users/:id` — `{ email?, password?, role? }` → `{ user }`
+- `DELETE /api/admin/users/:id` → `{ ok: true }`
+
+#### Example: Posts CRUD (one User → many Posts)
+
+1. Schema (`backend/prisma/schema.prisma`):
+   ```prisma
+   model User {
+     id     Int    @id @default(autoincrement())
+     email  String @unique
+     posts  Post[]
+     // ...existing fields
+   }
+
+   model Post {
+     id        Int      @id @default(autoincrement())
+     title     String
+     body      String?
+     userId    Int
+     user      User     @relation(fields: [userId], references: [id])
+     createdAt DateTime @default(now())
+     updatedAt DateTime @updatedAt
+   }
+   ```
+2. Apply schema: `npm run db:migrate` (or `db:push` in dev docker).
+3. Service layer: add `backend/server/services/posts.ts` with CRUD.
+4. Routes: add `backend/server/routes/adminPosts.ts` and mount under `/api/admin/posts`.
+5. UI: add a Posts section in `frontend/src/pages/Admin.tsx` (list/create/edit/delete).
+
+Minimal API shape for admin:
+
+| Method | Path | Body | Response | Notes |
+| --- | --- | --- | --- | --- |
+| GET | `/api/admin/posts` | - | `{ posts: [{ id, title, userId, createdAt }] }` | list posts |
+| POST | `/api/admin/posts` | `{ title, body?, userId }` | `{ post }` | create post |
+| PATCH | `/api/admin/posts/:id` | `{ title?, body?, userId? }` | `{ post }` | update post |
+| DELETE | `/api/admin/posts/:id` | - | `{ ok: true }` | delete post |
+
+#### Dashboard
+
+- `frontend/src/pages/Dashboard.tsx` — a simple card with buttons,
+  admin link shows when `role === 'ADMIN'`.
+- To add a new table or edit existing fields:
+  1. Update fields in `backend/prisma/schema.prisma`.
+  2. Apply the schema (`npm run db:migrate` or `db:push` in dev docker).
+  3. Update APIs/services (`backend/server/services/*`, `routes/*`).
+  4. Update UI and React requests.
+
+#### Docker files
+
+- `Dockerfile` (prod build):
+  - Builds frontend into `frontend/dist` and server into `backend/dist`.
+  - Serves static client from the API process.
+  - Edit to change base image, build steps, or what gets copied into the runtime image.
+- `Dockerfile.dev` (dev build):
+  - Installs dependencies and runs `npm run dev` for hot reload.
+  - Edit to add extra dev tools or change the startup command.
+- `docker-compose.yml` (prod runtime):
+  - One app container + Postgres. Adjust ports, env, or volumes here.
+- `docker-compose.dev.yml` (dev runtime):
+  - App + Postgres with bind mounts. Adjust `DB_PORT`, env, or the startup command here.
+- `backend/docker/entrypoint.sh` (prod startup):
+  - Runs Prisma `db push`, `generate`, `seed`, then starts the server.
+  - Edit if you want migrations instead of `db push`, or to remove seeding.
+
+#### Database
+
+- Connection URL is `DATABASE_URL` (set in `.env`, see `env.example`).
+  Example: `postgresql://postgres:postgres@localhost:5432/exampleauth?schema=public`
+- Docker: the DB runs on `localhost:${DB_PORT:-5432}`; the app container uses `db:5432`.
+
+##### Tables and schema (Prisma)
+
+```prisma
+enum UserRole {
+  ADMIN
+  USER
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  email        String   @unique
+  passwordHash String
+  role         UserRole @default(USER)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model LoginAudit {
+  id        Int      @id @default(autoincrement())
+  createdAt DateTime @default(now())
+  ip        String?
+  userAgent String?
+  success   Boolean
+  reason    String?
+}
+```
+
+##### Export / import (Postgres)
+
+```bash
+# export
+pg_dump "$DATABASE_URL" > exampleauth_dump.sql
+
+# import (drops and recreates schema)
+psql "$DATABASE_URL" < exampleauth_dump.sql
+```
+
+#### Data flow
 
 ```mermaid
 flowchart TD
-  User[User] -->|"Open / or /login"| Client[ReactApp]
+  User[User] -->|"Open / or /signin"| Client[ReactApp]
   Client -->|"GET /api/me"| Api[ExpressApi]
   Api -->|"Read session cookie"| SessionStore[SessionStore]
   SessionStore -->|"Session ok?"| Api
@@ -83,230 +251,31 @@ flowchart TD
   Api -->|"Compare passwordHash"| Database[Postgres]
   Database --> Api
   Api -->|"Set HttpOnly cookie + csrfToken"| Client
+  Client -->|"GET /api/admin/users"| Api
+  Api -->|"Check role in session"| SessionStore
   Client -->|"POST /api/logout (x-csrf-token)"| Api
   Api -->|"Delete session"| SessionStore
 ```
 
-## Security
+Relevant details:
 
-- Rate limiting and brute-force protection for `POST /api/login`:
-  - per-IP limit: `RATE_LIMIT_IP_PER_MIN` (default 5/min).
-  - per-account limit: `RATE_LIMIT_ACCOUNT_PER_MIN` (default 20/min).
-- CSRF (synchronizer token) for cookie sessions:
-  - token is issued on successful `POST /api/login`;
-  - `GET /api/me` returns the current token for the active session;
-  - state-changing requests require the `x-csrf-token` header (configured via `CSRF_HEADER_NAME`).
-- Login audit:
-  - all login attempts are recorded in the `LoginAudit` table (success/failure, IP, User-Agent).
-
-## Possible extensions (production-ready)
-
-- Users and roles: add `User`, `Role`, `UserRole` models and RBAC checks.
-- Session storage: move sessions to Redis/DB to avoid losing them on restart.
-- Security: WAF/IPS, suspicious IP checks, 2FA.
-- Auth UX: password recovery, password change, email confirmation.
-- Login providers: OAuth (Google/GitHub), SSO, magic link.
-- Observability: metrics, alerts, tracing, auth event logging.
-
+- API endpoints:
+  - `POST /api/login` — email + password, returns `csrfToken` and `role`, sets session cookie.
+  - `GET /api/me` — session check, returns `authenticated`, `role`, and `csrfToken`.
+  - `POST /api/logout` — clears session, requires CSRF header.
+  - `GET /api/admin/users` — list users (admin only).
+  - `POST /api/admin/users` — create user (admin only, CSRF).
+  - `PATCH /api/admin/users/:id` — update role/password (admin only, CSRF).
+  - `DELETE /api/admin/users/:id` — delete user (admin only, CSRF).
+- Frontend routes:
+  - `/` public landing.
+  - `/signin` sign-in page.
+  - `/dashboard` protected page after login.
+  - `/admin` admin panel (admin only).
+- Login security: rate limits (`RATE_LIMIT_IP_PER_MIN`, `RATE_LIMIT_ACCOUNT_PER_MIN`).
+- CSRF header: `CSRF_HEADER_NAME` (default `x-csrf-token`).
+- First admin is created from `ADMIN_EMAIL` + `ADMIN_PASSWORD` during seed.
 ## Requirements
 
 - Node.js 20+
 - PostgreSQL
-
-## Config and docs
-
-### Environment variables
-
-All used variables are in `env.example`. Copy it to `.env` and
-adjust the values for your environment.
-
-Additional security settings:
-
-- `RATE_LIMIT_IP_PER_MIN` — login limit per IP (per minute).
-- `RATE_LIMIT_ACCOUNT_PER_MIN` — login limit per account (per minute).
-- `CSRF_HEADER_NAME` — header name for the CSRF token.
-
-### Deployment scenarios
-
-#### Local (Node.js + Postgres)
-
-1. Copy `env.example` to `.env` and fill in `DATABASE_URL` and `AUTH_PASSWORD`.
-2. Run migrations and seed:
-   ```bash
-   npm run db:migrate
-   npm run db:seed
-   ```
-3. Start:
-   ```bash
-   npm run dev
-   ```
-
-#### Docker Compose (single container for API + client)
-
-```bash
-docker compose up --build
-```
-
-The server serves the built client and the API on one port (`http://localhost:5174`).
-
-#### CI/CD (fast demo run)
-
-- Uses `docker compose up --build` with `prisma db push` and `prisma db seed` on container startup.
-- Suitable for demo/preview environments; for production, use migrations and external session storage.
-
-## Quick start (local)
-
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-2. Create `.env` (example is in `env.example`):
-   ```bash
-   cp env.example .env
-   ```
-
-3. Configure `DATABASE_URL` and password in `.env`:
-   ```env
-   DATABASE_URL="postgresql://postgres:postgres@localhost:5432/exampleauth?schema=public"
-   AUTH_PASSWORD="your-secret-password"
-   ```
-
-4. Apply migrations (including new tables like `LoginAudit`) and create the password hash:
-   ```bash
-   npm run db:migrate
-   npm run db:seed
-   ```
-
-## Run
-
-```bash
-npm run dev
-```
-
-Vite runs at `http://localhost:5173`, the API at `http://localhost:5174`.
-
-## Database (Prisma)
-
-### LoginAudit (login audit)
-
-The `LoginAudit` table stores all login attempts (success/failure, IP, User-Agent).
-
-Quick view via Prisma Studio:
-
-```bash
-npx prisma studio
-```
-
-SQL query example:
-
-```sql
-SELECT *
-FROM "LoginAudit"
-ORDER BY "createdAt" DESC;
-```
-
-## Extending the User model
-
-If you added a `User` model and want to extend it (for example, with a `bio` field),
-update the Prisma schema and apply the changes to the database.
-
-1. Update `prisma/schema.prisma` by adding the field:
-   ```prisma
-   model User {
-     id        Int      @id @default(autoincrement())
-     email     String   @unique
-     bio       String?  // new field
-     createdAt DateTime @default(now())
-     updatedAt DateTime @updatedAt
-   }
-   ```
-
-2. Locally with migrations:
-   ```bash
-   npm run db:migrate
-   ```
-
-3. In Docker/CI mode (fast run without migrations):
-   ```bash
-   npx prisma db push
-   ```
-
-4. Update seeds if you need to populate new fields: `prisma/seed.ts`.
-
-5. Regenerate Prisma Client if needed:
-   ```bash
-   npx prisma generate
-   ```
-
-Important: if production uses migrations, update only through them
-and avoid `db push`.
-
-### Quick view and edits via Prisma Studio
-
-```bash
-npx prisma studio
-```
-
-A web UI for the `AuthSecret` table will open. You can view records,
-delete them, or manually edit `passwordHash`.
-
-If the database is running in Docker and available at `localhost:5432`, you can pass the URL
-explicitly:
-
-```bash
-npx prisma studio --url "postgresql://postgres:postgres@localhost:5432/exampleauth?schema=public"
-```
-
-### View/edit via psql
-
-Connect to the DB using `DATABASE_URL`, then:
-
-```sql
-SELECT * FROM "AuthSecret";
-```
-
-Delete a record:
-
-```sql
-DELETE FROM "AuthSecret" WHERE id = 1;
-```
-
-Update the password hash (bcrypt hash required):
-
-```sql
-UPDATE "AuthSecret" SET "passwordHash" = '<bcrypt-hash>' WHERE id = 1;
-```
-
-### Update the password the standard way
-
-The simplest way to change the password is to update `AUTH_PASSWORD` in `.env` and
-rerun the seed:
-
-```bash
-npm run db:seed
-```
-
-## API
-
-- `POST /api/login` — accepts `{ password }`, sets a cookie and returns `csrfToken`
-- `GET /api/me` — checks the current session and returns `csrfToken`
-- `POST /api/logout` — clears the cookie, requires `x-csrf-token`
-
-## Quick start (Docker / CI/CD)
-
-Build and run in a single container, which starts the API and serves the built client.
-
-```bash
-docker compose up --build
-```
-
-After startup the app is available at `http://localhost:5174`.
-
-Important: the container uses `prisma db push` and `prisma db seed` on startup
-to quickly bring up the schema in CI/CD environments and for demos.
-
-## Public release
-
-- Do not store real passwords in the repository — use environment variables only.
-- The `.env` file is ignored and not added to git.
