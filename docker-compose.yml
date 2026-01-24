@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      - "${DB_PORT:-5432}:5432"
     volumes:
       - db-data:/var/lib/postgresql/data
 
@@ -18,7 +18,8 @@ services:
       - "5174:5174"
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/exampleauth?schema=public
-      AUTH_PASSWORD: change-me
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: change-me
       CLIENT_ORIGIN: http://localhost:5174
       SERVER_PORT: 5174
       SESSION_TTL_MINUTES: 60

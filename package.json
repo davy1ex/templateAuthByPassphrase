@@ -5,13 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:client\" \"npm:dev:server\"",
-    "dev:client": "vite",
-    "dev:server": "tsx watch server/index.ts",
-    "build": "tsc -b && vite build",
+    "dev:client": "vite --config frontend/vite.config.ts",
+    "dev:server": "tsx watch backend/server/index.ts",
+    "build": "npm run build:server && npm run build:client",
+    "build:client": "vite build --config frontend/vite.config.ts",
+    "build:server": "tsc -p backend/tsconfig.server.build.json",
+    "start": "SERVE_CLIENT=true node backend/dist/server/index.js",
     "lint": "eslint .",
-    "preview": "vite preview",
-    "db:migrate": "prisma migrate dev --name init",
-    "db:seed": "prisma db seed"
+    "preview": "vite preview --config frontend/vite.config.ts",
+    "db:migrate": "prisma migrate dev --name init --schema backend/prisma/schema.prisma",
+    "db:seed": "prisma db seed --schema backend/prisma/schema.prisma",
+    "db:generate": "prisma generate --schema backend/prisma/schema.prisma",
+    "db:push": "prisma db push --schema backend/prisma/schema.prisma"
   },
   "dependencies": {
     "@prisma/client": "^6.16.0",
@@ -45,6 +50,6 @@
     "vite": "^7.2.4"
   },
   "prisma": {
-    "seed": "tsx prisma/seed.ts"
+    "seed": "tsx backend/prisma/seed.ts"
   }
 }
